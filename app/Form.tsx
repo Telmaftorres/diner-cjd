@@ -36,13 +36,16 @@ export default function Form() {
   const cancelStatus = params.get('cancel')
   const testMode = params.get('test') === '1'
 
-  const [selected, setSelected] = useState<string | null>(null)
+  const [selected, setSelected] = useState<string[]>([])
   const [fields, setFields] = useState({ prenom: '', nom: '', tel: '', email: '' })
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [status, setStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle')
   const [errorMsg, setErrorMsg] = useState('')
 
-  const selectedLabel = DATES.find(d => d.id === selected)?.label ?? ''
+  const toggleDate = (id: string) => {
+    setSelected(s => s.includes(id) ? s.filter(x => x !== id) : [...s, id])
+    setErrors(e => ({ ...e, date: '' }))
+  }
 
   const set = (k: string, v: string) => setFields(f => ({ ...f, [k]: v }))
 
@@ -52,7 +55,7 @@ export default function Form() {
     if (!fields.nom) e.nom = 'Requis'
     if (!fields.tel) e.tel = 'Requis'
     if (!fields.email || !/\S+@\S+\.\S+/.test(fields.email)) e.email = 'Email invalide'
-    if (!selected) e.date = 'Choisissez une date'
+    if (selected.length === 0) e.date = 'Choisissez au moins une date'
     setErrors(e)
     return Object.keys(e).length === 0
   }
@@ -63,7 +66,7 @@ export default function Form() {
     const res = await fetch('/api/inscriptions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...fields, dateId: selected, test: testMode }),
+      body: JSON.stringify({ ...fields, dateIds: selected, test: testMode }),
     })
     if (res.ok) {
       setStatus('success')
@@ -71,7 +74,7 @@ export default function Form() {
       const d = await res.json()
       setErrorMsg(
         d.error === 'Date indisponible' ? 'Cette date n’est plus disponible, merci d’en choisir une autre.' :
-        d.error === 'Déjà inscrit' ? 'Vous êtes déjà inscrit à un dîner (une seule inscription par personne).' :
+        d.error === 'Déjà inscrit' ? 'Vous êtes déjà pré-inscrit à ce dîner.' :
         'Une erreur est survenue.'
       )
       setStatus('error')
@@ -101,9 +104,7 @@ export default function Form() {
         <>
           <h2 style={{ color: '#111', fontSize: '20px', fontWeight: 600, margin: '1.25rem 0 0.75rem' }}>Merci, {fields.prenom} !</h2>
           <p style={{ color: '#888', fontSize: '15px', lineHeight: 1.8 }}>
-            Votre inscription pour le dîner{selectedLabel ? ` du ${selectedLabel}` : ''} est bien enregistrée.<br />
-            <br />
-            Les places étant limitées, nous reviendrons vers vous si vous êtes retenu.
+            Vous êtes pré-inscrit et vous serez contacté bientôt pour valider votre participation.
           </p>
         </>
       )}
@@ -172,18 +173,19 @@ export default function Form() {
         {errors.email && <p style={S.err}>{errors.email}</p>}
       </div>
 
-      <div style={S.sectionLabel}>Choisissez votre date</div>
-      <p style={S.hint}>Tous les dîners ont lieu à 10 min max autour de Rouen.</p>
+      <div style={S.sectionLabel}>Choisissez vos dates</div>
+      <p style={S.hint}>Vous pouvez en choisir plusieurs. Tous les dîners ont lieu à 10 min max autour de Rouen.</p>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
         {DATES.map(d => {
           const full = !!d.grise
-          const sel = selected === d.id
+          const sel = selected.includes(d.id)
           return (
             <button
               key={d.id}
               style={S.dateBtn(sel, full)}
               disabled={full}
-              onClick={() => { setSelected(d.id); setErrors(e => ({ ...e, date: '' })) }}
+              aria-pressed={sel}
+              onClick={() => toggleDate(d.id)}
             >
               <div style={{ fontWeight: 600, fontSize: '14px' }}>{d.label}</div>
               <div style={{ fontSize: '12px', opacity: .6, marginTop: '3px' }}>{d.sub}</div>

@@ -25,72 +25,76 @@ async function sendEmail(to: string, subject: string, html: string) {
 }
 
 export async function POST(req: NextRequest) {
-  const { prenom, nom, email, tel, dateId, test } = await req.json()
+  const { prenom, nom, email, tel, dateId, dateIds, test } = await req.json()
   const isTest = test === true
 
-  if (!prenom || !nom || !email || !tel || !dateId)
+  // Plusieurs dîners possibles en une fois ; `dateId` seul reste accepté.
+  const ids: string[] = Array.isArray(dateIds) ? (dateIds as string[]).filter((id, i, a) => a.indexOf(id) === i) : dateId ? [dateId] : []
+
+  if (!prenom || !nom || !email || !tel || ids.length === 0)
     return NextResponse.json({ error: 'Champs manquants' }, { status: 400 })
 
-  const date = DATES.find(d => d.id === dateId)
-  if (!date) return NextResponse.json({ error: 'Date invalide' }, { status: 400 })
-  if (date.grise) return NextResponse.json({ error: 'Date indisponible' }, { status: 409 })
+  const dates = ids.map(id => DATES.find(d => d.id === id))
+  if (dates.some(d => !d)) return NextResponse.json({ error: 'Date invalide' }, { status: 400 })
+  if (dates.some(d => d!.grise)) return NextResponse.json({ error: 'Date indisponible' }, { status: 409 })
 
-  const dateLabel = date.label
-
-  // En mode test, on n'applique pas le contrôle de doublon
-  // (pour pouvoir tester autant de fois qu'on veut), mais on écrit quand même la
-  // ligne — marquée is_test.
+  // Pas de limite d'inscriptions par personne. On évite seulement les doublons :
+  // une personne déjà inscrite à un dîner n'y est pas réinscrite. En mode test,
+  // aucun contrôle (pour pouvoir tester autant de fois qu'on veut).
+  let aInscrire = dates.map(d => d!)
   if (!isTest) {
-    // Une seule inscription par personne, toutes dates confondues.
     const { data: existing } = await supabaseAdmin
       .from('inscriptions')
-      .select('id')
+      .select('date_id')
       .eq('email', email)
+      .in('date_id', ids)
       .eq('annule', false)
       .eq('is_test', false)
-      .limit(1)
 
-    if (existing && existing.length > 0)
+    const deja = new Set((existing ?? []).map(r => r.date_id))
+    aInscrire = aInscrire.filter(d => !deja.has(d.id))
+    if (aInscrire.length === 0)
       return NextResponse.json({ error: 'Déjà inscrit' }, { status: 409 })
   }
 
-  const cancelToken = crypto.randomUUID()
-
-  const row: Record<string, any> = {
+  const rows: Record<string, any>[] = aInscrire.map(d => ({
     prenom, nom, email, tel,
-    date_id: dateId,
-    date_label: dateLabel,
-    cancel_token: cancelToken,
+    date_id: d.id,
+    date_label: d.label,
+    cancel_token: crypto.randomUUID(),
     annule: false,
     is_test: isTest,
-  }
+  }))
 
-  let { error } = await supabaseAdmin.from('inscriptions').insert(row)
+  let { error } = await supabaseAdmin.from('inscriptions').insert(rows)
 
   // Tolère l'absence de la colonne is_test (migration pas encore appliquée).
   if (error && /is_test/.test(error.message)) {
-    delete row.is_test
+    rows.forEach(r => delete r.is_test)
     if (isTest) return NextResponse.json({ error: 'Colonne is_test manquante — appliquer la migration Supabase.' }, { status: 500 })
-    ;({ error } = await supabaseAdmin.from('inscriptions').insert(row))
+    ;({ error } = await supabaseAdmin.from('inscriptions').insert(rows))
   }
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
 
-  const { count: newCount } = await supabaseAdmin
-    .from('inscriptions')
-    .select('*', { count: 'exact', head: true })
-    .eq('date_id', dateId)
-    .eq('annule', false)
-    .eq('is_test', false)
+  const totaux = await Promise.all(aInscrire.map(async d => {
+    const { count } = await supabaseAdmin
+      .from('inscriptions')
+      .select('*', { count: 'exact', head: true })
+      .eq('date_id', d.id)
+      .eq('annule', false)
+      .eq('is_test', false)
+    return { label: d.label, totalInscrits: count ?? 1 }
+  }))
 
   const baseUrl = process.env.NEXT_PUBLIC_BASE_URL!
   const tag = isTest ? '[TEST] ' : ''
 
-  // Notification à l'admin.
+  // Notification à l'admin (une seule, même si plusieurs dîners sont choisis).
   try {
     const admin = emailAdminNouvelleInscription({
-      prenom, nom, email, tel, dateLabel,
-      totalInscrits: newCount ?? 1,
+      prenom, nom, email, tel,
+      dates: totaux,
       adminUrl: `${baseUrl}/admin`,
     })
     await sendEmail(process.env.ADMIN_EMAIL!, tag + admin.subject, admin.html)
